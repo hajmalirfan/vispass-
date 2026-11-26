@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { FC } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Activity, ChevronDown, ChevronUp, Search, Trash2, Loader2, ShieldCheck } from 'lucide-react';
 import { api, getUser } from '../../services/api';
 
@@ -31,13 +32,14 @@ interface ActivityResponse {
 }
 
 export const AdminUsersPage: FC = () => {
+  const [searchParams] = useSearchParams();
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [activity, setActivity] = useState<ActivityResponse | null>(null);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [activityLoading, setActivityLoading] = useState(true);
   const [activityError, setActivityError] = useState('');
-  const [showActivityLog, setShowActivityLog] = useState(false);
+  const [showActivityLog, setShowActivityLog] = useState(searchParams.get('activity') === 'show');
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [removingId, setRemovingId] = useState<number | null>(null);
