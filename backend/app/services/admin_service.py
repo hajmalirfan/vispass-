@@ -2,7 +2,7 @@
 
 import random
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 
 from fastapi import HTTPException, status
 from sqlalchemy import func
@@ -164,3 +164,139 @@ def admin_stats(db: Session) -> dict:
         .filter(GatePass.checked_in.is_(True))
         .scalar(),
     }
+
+
+def admin_activity(db: Session) -> dict:
+    today = datetime.utcnow().date()
+    start_date = today - timedelta(days=13)
+    since = datetime.combine(start_date, time.min)
+    daily = {
+        (start_date + timedelta(days=offset)).isoformat(): {
+            "date": (start_date + timedelta(days=offset)).isoformat(),
+            "users": 0,
+            "applications": 0,
+            "entries": 0,
+        }
+        for offset in range(14)
+    }
+
+    def add_daily_counts(query, metric: str) -> None:
+        for activity_date, count in query:
+            key = activity_date.isoformat() if hasattr(activity_date, "isoformat") else str(activity_date)
+            if key in daily:
+                daily[key][metric] += count
+
+    add_daily_counts(
+        db.query(func.date(User.created_at), func.count(User.id))
+        .filter(User.role != "Admin", User.created_at >= since)
+        .group_by(func.date(User.created_at))
+        .all(),
+        "users",
+    )
+    add_daily_counts(
+        db.query(func.date(EventRegistration.created_at), func.count(EventRegistration.id))
+        .filter(EventRegistration.created_at >= since)
+        .group_by(func.date(EventRegistration.created_at))
+        .all(),
+        "applications",
+    )
+    for timestamp_column in (GatePass.checked_in_at, GatePass.checked_out_at):
+        add_daily_counts(
+            db.query(func.date(timestamp_column), func.count(GatePass.id))
+            .filter(timestamp_column >= since)
+            .group_by(func.date(timestamp_column))
+            .all(),
+            "entries",
+        )
+
+    logs = []
+
+    def add_log(log_id: str, action: str, email: str, role: str, detail: str, timestamp: datetime) -> None:
+        logs.append(
+            {
+                "id": log_id,
+                "action": action,
+                "user_email": email,
+                "role": role,
+                "detail": detail,
+                "timestamp": timestamp.isoformat(),
+            }
+        )
+
+    for user in (
+        db.query(User)
+        .filter(User.role != "Admin", User.created_at >= since)
+        .order_by(User.created_at.desc())
+        .limit(100)
+        .all()
+    ):
+        add_log(
+            f"user-{user.id}",
+            "Account created",
+            user.email,
+            user.role,
+            f"{user.role} account registered",
+            user.created_at,
+        )
+
+    for event, email, role in (
+        db.query(Event, User.email, User.role)
+        .join(User, Event.host_id == User.id)
+        .filter(Event.created_at >= since)
+        .order_by(Event.created_at.desc())
+        .limit(100)
+        .all()
+    ):
+        add_log(
+            f"event-{event.id}",
+            "Event created",
+            email,
+            role,
+            event.title,
+            event.created_at,
+        )
+
+    for registration, event_title, account_email in (
+        db.query(EventRegistration, Event.title, User.email)
+        .join(Event, EventRegistration.event_id == Event.id)
+        .outerjoin(User, EventRegistration.visitor_id == User.id)
+        .filter(EventRegistration.created_at >= since)
+        .order_by(EventRegistration.created_at.desc())
+        .limit(100)
+        .all()
+    ):
+        add_log(
+            f"application-{registration.id}",
+            "Application submitted",
+            account_email or registration.visitor_email,
+            "Visitor",
+            event_title,
+            registration.created_at,
+        )
+
+    for timestamp_column, action in (
+        (GatePass.checked_in_at, "Checked in"),
+        (GatePass.checked_out_at, "Checked out"),
+    ):
+        for gate_pass, event_title, visitor_email, account_email in (
+            db.query(GatePass, Event.title, EventRegistration.visitor_email, User.email)
+            .join(EventRegistration, GatePass.registration_id == EventRegistration.id)
+            .join(Event, EventRegistration.event_id == Event.id)
+            .outerjoin(User, EventRegistration.visitor_id == User.id)
+            .filter(timestamp_column >= since)
+            .order_by(timestamp_column.desc())
+            .limit(100)
+            .all()
+        ):
+            timestamp = getattr(gate_pass, timestamp_column.key)
+            add_log(
+                f"gate-pass-{gate_pass.id}-{action.lower().replace(' ', '-')}",
+                action,
+                account_email or visitor_email,
+                "Visitor",
+                event_title,
+                timestamp,
+            )
+
+    logs.sort(key=lambda item: item["timestamp"], reverse=True)
+    return {"daily_activity": list(daily.values()), "recent_activity": logs[:100]}

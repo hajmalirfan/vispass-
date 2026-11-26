@@ -57,6 +57,15 @@ def get_stats(
     return admin_service.admin_stats(db)
 
 
+@router.get("/activity")
+def get_activity(
+    db: Session = Depends(get_db),
+    _admin: User = Depends(admin_only),
+):
+    """Recent user and application activity (admin only)."""
+    return admin_service.admin_activity(db)
+
+
 @router.get("/me", response_model=UserResponse)
 def admin_me(admin: User = Depends(get_current_user)):
     """Current admin profile (requires Admin role token)."""
